@@ -1249,7 +1249,7 @@
         kQuickEnabled: true, kQuickReps: 10, kQuickTense: 1, kQuickRelax: 1,
         sTense: 3, sHold: 2, sRelax: 5, sReps: 10,
         cue: 'both',
-        volume: 60, vibeLevel: 'med',
+        volume: 100, vibeLevel: 'high',
         dailyGoal: 3,
         reminderEnabled: false, reminderTime: '20:00',
         bg: 'calm', customBg: null
@@ -1610,7 +1610,11 @@
         try {
           const raw = localStorage.getItem('kegel_config');
           if (!raw) return { ...DEFAULTS };
-          return { ...DEFAULTS, ...JSON.parse(raw) };
+          const c = { ...DEFAULTS, ...JSON.parse(raw) };
+          // 29.11 jednorazowo: tryb spacer — głośność 100% i mocne wibracje
+          if (!c.walk2911) { c.volume = 100; c.vibeLevel = 'high'; c.walk2911 = true;
+            try { localStorage.setItem('kegel_config', JSON.stringify(c)); } catch {} }
+          return c;
         } catch { return { ...DEFAULTS }; }
       }
       function saveConfig() {
@@ -1842,22 +1846,39 @@
       function playGong(freq) {
         if (!state.audioCtx) return;
         const vol = Math.max(0, Math.min(100, state.config.volume ?? 60)) / 100;
-        const peak = vol * 0.4; // 0..0.4
-        if (peak <= 0) return;  // wyciszone
+        if (vol <= 0) return;  // wyciszone
         const ctx = state.audioCtx;
-        const osc = ctx.createOscillator(), gain = ctx.createGain();
-        osc.type = 'sine'; osc.frequency.value = freq;
+        // 29.11: GŁOŚNIEJ na spacer — wyższy ton (głośnik telefonu najlepiej gra 1–3 kHz),
+        // 2 alikwoty + kompresor (głośno bez trzasków), dłuższe wybrzmienie, podwójne piknięcie
+        if (!state.gongBus) {
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -18; comp.knee.value = 6; comp.ratio.value = 8;
+          comp.attack.value = 0.002; comp.release.value = 0.2;
+          const master = ctx.createGain(); master.gain.value = 1.6;
+          comp.connect(master).connect(ctx.destination);
+          state.gongBus = comp;
+        }
+        const peak = vol * 0.9;
+        const base = freq * 2; // oktawa wyżej = lepiej słychać na zewnątrz
+        const hit = (t0) => {
+          [[base, 1], [base * 2, 0.45], [base * 3, 0.2]].forEach(([f, a]) => {
+            const osc = ctx.createOscillator(), g = ctx.createGain();
+            osc.type = 'triangle'; osc.frequency.value = f;
+            g.gain.setValueAtTime(0, t0);
+            g.gain.linearRampToValueAtTime(peak * a, t0 + 0.008);
+            g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.9);
+            osc.connect(g).connect(state.gongBus);
+            osc.start(t0); osc.stop(t0 + 0.92);
+          });
+        };
         const now = ctx.currentTime;
-        gain.gain.setValueAtTime(0, now);
-        gain.gain.linearRampToValueAtTime(peak, now + 0.01);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
-        osc.connect(gain).connect(ctx.destination);
-        osc.start(now); osc.stop(now + 0.6);
+        hit(now);
+        if (state.config.doubleBeep !== false) hit(now + 0.22);
       }
       function vibrate(pattern) {
         try {
           if (!navigator.vibrate) return;
-          const f = { low: 0.5, med: 1, high: 1.7 }[state.config.vibeLevel] || 1;
+          const f = { low: 0.8, med: 1.6, high: 2.6 }[state.config.vibeLevel] || 1.6; // 29.11: mocniej (spacer)
           // skaluj tylko impulsy wibracji (parzyste indeksy), przerwy (nieparzyste) bez zmian
           const scaled = Array.isArray(pattern)
             ? pattern.map((x, i) => (i % 2 === 0 ? Math.max(10, Math.round(x * f)) : x))
@@ -1869,8 +1890,8 @@
         const c = state.config.cue;
         const freqMap = { qtense: 660, qrelax: 440, tense: 523, relax: 392, break: 349, done: 659, hold: 587 };
         const vibMap = {
-          qtense: [40], qrelax: [25], tense: [130], relax: [60],
-          break: [200, 90, 200], done: [300, 120, 300, 120, 400], hold: [90]
+          qtense: [120], qrelax: [70, 60, 70], tense: [260, 80, 260], relax: [140, 90, 140],
+          break: [400, 120, 400], done: [500, 150, 500, 150, 700], hold: [200]
         };
         if (c === 'sound' || c === 'both') playGong(freqMap[phase] || 440);
         if (c === 'vibration' || c === 'both') vibrate(vibMap[phase] || [80]);
