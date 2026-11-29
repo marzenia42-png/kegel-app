@@ -1820,6 +1820,25 @@
         }
         if (state.audioCtx && state.audioCtx.state === 'suspended') state.audioCtx.resume();
       }
+      // ======== PRACA W TLE (29.11) ========
+      // Bardzo cichy, ciągły ton 40 Hz (niesłyszalny w głośniku telefonu). Dzięki niemu Chrome
+      // traktuje kartę jako „grającą” i nie usypia timera po zrzuceniu aplikacji z ekranu
+      // (np. przy równoczesnym YouTube). Bez elementu <audio> — nie przejmuje dźwięku od innych apek.
+      function startKeepAlive() {
+        if (state.config.bgMode === false) return;
+        ensureAudio();
+        const ctx = state.audioCtx; if (!ctx || state.keepAlive) return;
+        try {
+          const osc = ctx.createOscillator(), g = ctx.createGain();
+          osc.type = 'sine'; osc.frequency.value = 40; g.gain.value = 0.0008;
+          osc.connect(g).connect(ctx.destination); osc.start();
+          state.keepAlive = { osc, g };
+        } catch (e) { console.warn('keepAlive', e); }
+      }
+      function stopKeepAlive() {
+        try { if (state.keepAlive) { state.keepAlive.osc.stop(); state.keepAlive.osc.disconnect(); state.keepAlive.g.disconnect(); } } catch {}
+        state.keepAlive = null;
+      }
       function playGong(freq) {
         if (!state.audioCtx) return;
         const vol = Math.max(0, Math.min(100, state.config.volume ?? 60)) / 100;
@@ -1949,9 +1968,17 @@
 
       function tick() {
         if (state.runState !== 'running') return;
+        let guard = 0;
         state.timeLeft = (state.phaseEndAt - Date.now()) / 1000;
-        if (state.timeLeft <= 0) { state.program ? programAdvance() : nextPhase(); }
-        else renderTime();
+        // po powrocie z tła nadrabiamy wszystkie zaległe fazy (bez gubienia serii)
+        while (state.runState === 'running' && state.timeLeft <= 0 && guard++ < 200) {
+          const over = -state.timeLeft * 1000;
+          state.program ? programAdvance() : nextPhase();
+          if (state.runState !== 'running') break;
+          state.phaseEndAt -= over; // zachowaj prawdziwy czas, nie start od nowa
+          state.timeLeft = (state.phaseEndAt - Date.now()) / 1000;
+        }
+        if (state.runState === 'running') renderTime();
       }
 
       function startTimer() {
@@ -1973,6 +2000,7 @@
           }
         }
         state.runState = 'running';
+        startKeepAlive();
         if (state.tickHandle) clearInterval(state.tickHandle);
         state.tickHandle = setInterval(tick, 100);
         els.btnStart.textContent = 'W trakcie';
@@ -1985,6 +2013,7 @@
         state.remainingOnPause = state.phaseEndAt - Date.now();
         clearInterval(state.tickHandle); state.tickHandle = null;
         releaseWakeLock();
+        stopKeepAlive();
         els.btnStart.innerHTML = playSvg() + 'Wznów';
         els.btnStart.disabled = false;
         els.btnPause.disabled = true;
@@ -1994,6 +2023,7 @@
         state.runState = 'running';
         state.phaseEndAt = Date.now() + state.remainingOnPause;
         requestWakeLock();
+        startKeepAlive();
         state.tickHandle = setInterval(tick, 100);
         els.btnStart.textContent = 'W trakcie';
         els.btnStart.disabled = true;
@@ -2003,6 +2033,7 @@
         if (state.tickHandle) clearInterval(state.tickHandle);
         state.tickHandle = null;
         releaseWakeLock();
+        stopKeepAlive();
         state.runState = 'idle'; state.phase = null;
         state.timeLeft = 0; state.phaseTotal = 0;
         state.inQuick = false; state.currentQuick = 0;
@@ -2033,6 +2064,7 @@
         if (state.tickHandle) clearInterval(state.tickHandle);
         state.tickHandle = null;
         releaseWakeLock();
+        stopKeepAlive();
         state.runState = 'done';
         setPhase('done', 0);
         els.btnStart.innerHTML = playSvg() + 'Start';
@@ -2076,6 +2108,9 @@
 
       // Wznowienie wake lock po powrocie do karty
       document.addEventListener('visibilitychange', () => {
+        if (state.runState === 'running' && state.audioCtx && state.audioCtx.state !== 'running') {
+          try { state.audioCtx.resume(); } catch {}
+        }
         if (document.visibilityState === 'visible') {
           if (state.runState === 'running') { requestWakeLock(); tick(); }
         }
@@ -2121,6 +2156,7 @@
         if (state.tickHandle) { clearInterval(state.tickHandle); state.tickHandle = null; }
         state.runState = 'idle';
         releaseWakeLock();
+        stopKeepAlive();
         showTimerView(false);
         renderProgramList();
         $('programBack').style.display = 'none';
